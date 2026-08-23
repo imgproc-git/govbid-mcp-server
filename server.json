@@ -1,0 +1,16 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.imgproc-git/govbid-mcp-server",
+  "description": "U.S. federal contract opportunities from SAM.gov. Daily updates. Public Domain.",
+  "repository": {
+    "url": "https://github.com/imgproc-git/govbid-mcp-server",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://govbid-mcp-server.gaikotsuimageprocessing.workers.dev/mcp"
+    }
+  ]
+}
