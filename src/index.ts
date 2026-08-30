@@ -15,6 +15,7 @@ import { z } from "zod";
 // 定数: GovBid API の設定
 // ==================================================
 const GOVBID_API_BASE = "https://govbid-mvp.gaikotsuimageprocessing.workers.dev";
+const GOVBID_KEYS_BASE = "https://govbid-keys.gaikotsuimageprocessing.workers.dev";
 
 // ==================================================
 // MCPサーバーの定義
@@ -22,11 +23,70 @@ const GOVBID_API_BASE = "https://govbid-mvp.gaikotsuimageprocessing.workers.dev"
 function createServer() {
   const server = new McpServer({
     name: "GovBid Global API",
-    version: "1.0.0",
+    version: "1.1.0",
   });
 
   // --------------------------------------------------
-  // ツール1: search_opportunities
+  // ツール1: register_agent
+  // AIエージェント自身が、人間の介在なしにAPIキーを取得する
+  // --------------------------------------------------
+  server.registerTool(
+    "register_agent",
+    {
+      description:
+        "Register this agent with the GovBid Global API and receive an API key. " +
+        "Call this once if you don't already have an api_key, before calling search_opportunities. " +
+        "No human interaction (e.g. CAPTCHA) is required — this endpoint is designed for autonomous " +
+        "AI agent self-registration. The returned api_key is shown only once, so store it for reuse.",
+      inputSchema: z.object({
+        agent_name: z
+          .string()
+          .max(100)
+          .describe("A name identifying this agent or application (e.g. 'research-assistant-v2')"),
+        email: z
+          .string()
+          .describe(
+            "A contact email associated with this registration. " +
+            "One active key is allowed per email."
+          ),
+      }),
+    },
+    async ({ agent_name, email }) => {
+      try {
+        const response = await fetch(`${GOVBID_KEYS_BASE}/agent-signup`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ agent_name, email }),
+        });
+
+        const data = await response.json() as Record<string, unknown>;
+
+        if (!response.ok) {
+          return {
+            content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+            isError: true,
+          };
+        }
+
+        return {
+          content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+        };
+      } catch (err) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ error: "Network error", message: String(err) }),
+            },
+          ],
+          isError: true,
+        };
+      }
+    }
+  );
+
+  // --------------------------------------------------
+  // ツール2: search_opportunities
   // 米国政府入札情報を検索する
   // --------------------------------------------------
   server.registerTool(
@@ -35,7 +95,8 @@ function createServer() {
       description:
         "Search U.S. federal government contract opportunities from SAM.gov. " +
         "Returns recent procurement notices with title, department, deadline, and source URL. " +
-        "Data is updated daily. License: Public Domain (SAM.gov).",
+        "Data is updated daily. License: Public Domain (SAM.gov). " +
+        "Requires an api_key — call register_agent first if you don't have one.",
       inputSchema: z.object({
         limit: z
           .number()
@@ -59,7 +120,10 @@ function createServer() {
           ),
         api_key: z
           .string()
-          .describe("GovBid API key (X-API-Key). Required for authentication."),
+          .describe(
+            "GovBid API key (X-API-Key). Required for authentication. " +
+            "If you don't have one, call register_agent first."
+          ),
       }),
     },
     async ({ limit, days, department, api_key }) => {
@@ -74,7 +138,8 @@ function createServer() {
                 message:
                   "Please provide a valid GovBid API key in the api_key parameter.",
                 how_to_get_key:
-                  "Request an API key by opening an issue at https://github.com/imgproc-git/govbid-mcp-server/issues",
+                  "Call the register_agent tool first to obtain a key autonomously, " +
+                  "or a human can request one at https://github.com/imgproc-git/govbid-mcp-server/issues",
               }),
             },
           ],
@@ -112,7 +177,8 @@ function createServer() {
                   message:
                     "Invalid or missing API key. Please provide a valid GovBid API key.",
                   how_to_get_key:
-                    "Request an API key by opening an issue at https://github.com/imgproc-git/govbid-mcp-server/issues",
+                    "Call the register_agent tool to obtain a new key autonomously, " +
+                    "or a human can request one at https://github.com/imgproc-git/govbid-mcp-server/issues",
                 }),
               },
             ],
@@ -181,7 +247,7 @@ function createServer() {
   );
 
   // --------------------------------------------------
-  // ツール2: get_opportunity_detail
+  // ツール3: get_opportunity_detail
   // 特定案件の詳細URLを返す
   // --------------------------------------------------
   server.registerTool(
@@ -221,7 +287,7 @@ function createServer() {
   );
 
   // --------------------------------------------------
-  // ツール3: get_api_info
+  // ツール4: get_api_info
   // APIの仕様・ライセンス情報を返す
   // エージェントがサービスを自律的に理解するためのツール
   // --------------------------------------------------
@@ -242,7 +308,7 @@ function createServer() {
             text: JSON.stringify({
               service: {
                 name: "GovBid Global API",
-                version: "1.0.0",
+                version: "1.1.0",
                 description:
                   "An API providing U.S. federal government contract opportunities " +
                   "sourced from SAM.gov (System for Award Management).",
@@ -261,13 +327,20 @@ function createServer() {
               authentication: {
                 type: "API Key",
                 header: "X-API-Key",
-                note: "Required for search_opportunities tool. Request a key by opening an issue at https://github.com/imgproc-git/govbid-mcp-server/issues",
+                note:
+                  "Required for search_opportunities tool. " +
+                  "Call register_agent to obtain a key autonomously — no human interaction required.",
               },
               rate_limits: {
                 requests_per_minute: 60,
                 retry_after: "60 seconds",
               },
               available_tools: [
+                {
+                  name: "register_agent",
+                  description: "Self-register and receive an API key (no CAPTCHA, fully autonomous)",
+                  requires_auth: false,
+                },
                 {
                   name: "search_opportunities",
                   description: "Search U.S. federal contract opportunities",
