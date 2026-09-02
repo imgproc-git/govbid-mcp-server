@@ -5,6 +5,11 @@
  * Model Context Protocol (MCP) サーバーです。
  *
  * 対応クライアント: Claude, GPT, Gemini 等のMCP対応AIエージェント
+ *
+ * 注意: govbid-keys / govbid-mvp への通信は、Cloudflareの制約
+ * （Worker同士のworkers.dev間fetchはエラー1042になる）を回避するため、
+ * 通常のfetch()ではなく Service Bindings（env.KEYS_SERVICE / env.MVP_SERVICE）
+ * を使用しています。
  */
 
 import { McpServer } from "@modelcontextprotocol/server";
@@ -20,7 +25,7 @@ const GOVBID_KEYS_BASE = "https://govbid-keys.gaikotsuimageprocessing.workers.de
 // ==================================================
 // MCPサーバーの定義
 // ==================================================
-function createServer() {
+function createServer(env: Env) {
   const server = new McpServer({
     name: "GovBid Global API",
     version: "1.1.0",
@@ -53,7 +58,7 @@ function createServer() {
     },
     async ({ agent_name, email }) => {
       try {
-        const response = await fetch(`${GOVBID_KEYS_BASE}/agent-signup`, {
+        const response = await env.KEYS_SERVICE.fetch(`${GOVBID_KEYS_BASE}/agent-signup`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ agent_name, email }),
@@ -159,7 +164,7 @@ function createServer() {
       const url = `${GOVBID_API_BASE}?${params.toString()}`;
 
       try {
-        const response = await fetch(url, {
+        const response = await env.MVP_SERVICE.fetch(url, {
           headers: {
             "X-API-Key": api_key,
             "Accept": "application/json",
@@ -377,11 +382,10 @@ function createServer() {
 
 // ==================================================
 // MCPハンドラーのエクスポート
+// env を createServer に渡すため、リクエストごとにクロージャで包む
 // ==================================================
-const handler = createMcpHandler(createServer);
-
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    return handler(request, env, ctx);
+    return createMcpHandler(() => createServer(env))(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
