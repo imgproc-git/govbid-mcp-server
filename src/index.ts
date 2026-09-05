@@ -336,6 +336,11 @@ function createServer(env: Env) {
                   "Required for search_opportunities tool. " +
                   "Call register_agent to obtain a key autonomously — no human interaction required.",
               },
+              example_queries: [
+                "Find the 5 most recent Department of Defense contract opportunities.",
+                "Search for NASA-related opportunities posted in the last 30 days.",
+                "Show me opportunities from the Department of Veterans Affairs."
+              ],
               rate_limits: {
                 requests_per_minute: 60,
                 retry_after: "60 seconds",
