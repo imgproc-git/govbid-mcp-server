@@ -66,6 +66,11 @@ function createServer(env: Env) {
 
         const data = await response.json() as Record<string, unknown>;
 
+        // 結果のみ記録（email・api_key は記録しない）
+        console.log(
+          JSON.stringify({ event: "register_agent_result", status: response.status })
+        );
+
         if (!response.ok) {
           return {
             content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
@@ -170,6 +175,11 @@ function createServer(env: Env) {
             "Accept": "application/json",
           },
         });
+
+        // 結果のみ記録（api_key は記録しない）
+        console.log(
+          JSON.stringify({ event: "search_result", status: response.status })
+        );
 
         // 認証エラー
         if (response.status === 401) {
@@ -386,11 +396,52 @@ function createServer(env: Env) {
 }
 
 // ==================================================
+// 利用状況ログ（どのMCPメソッド／ツールが呼ばれたかを記録する）
+// 目的: 「接続確認だけで終わっているのか、ツールを呼んで失敗しているのか」を
+//       Cloudflare Observability のログで区別できるようにする。
+// 記録するのは メソッド名・ツール名・クライアント名・接続元の国とASN名 のみ。
+// ツールの引数（api_key・email など）とIPアドレスは記録しない。
+// ==================================================
+async function logMcpRequest(request: Request): Promise<void> {
+  try {
+    if (request.method !== "POST") return;
+    const text = await request.text();
+    if (!text || text.length > 100_000) return;
+
+    const parsed = JSON.parse(text);
+    const messages = Array.isArray(parsed) ? parsed : [parsed];
+    const cf = (request as unknown as { cf?: Record<string, unknown> }).cf;
+
+    for (const msg of messages) {
+      if (!msg || typeof msg !== "object") continue;
+      const method = typeof msg.method === "string" ? msg.method : undefined;
+      if (!method) continue; // 応答メッセージなどは対象外
+
+      console.log(
+        JSON.stringify({
+          event: "mcp_request",
+          method,
+          tool: method === "tools/call" ? msg.params?.name : undefined,
+          client: method === "initialize" ? msg.params?.clientInfo?.name : undefined,
+          country: cf?.country,
+          asn_org: cf?.asOrganization,
+          user_agent: request.headers.get("user-agent")?.slice(0, 80),
+        })
+      );
+    }
+  } catch {
+    // ログ処理の失敗でサービス本体を止めない
+  }
+}
+
+// ==================================================
 // MCPハンドラーのエクスポート
 // env を createServer に渡すため、リクエストごとにクロージャで包む
 // ==================================================
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    // 本体が読む前にコピーを取り、ログ処理は応答と並行して実行する
+    ctx.waitUntil(logMcpRequest(request.clone()));
     return createMcpHandler(() => createServer(env))(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
