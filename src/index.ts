@@ -23,12 +23,165 @@ const GOVBID_API_BASE = "https://govbid-mvp.gaikotsuimageprocessing.workers.dev"
 const GOVBID_KEYS_BASE = "https://govbid-keys.gaikotsuimageprocessing.workers.dev";
 
 // ==================================================
-// MCPサーバーの定義
+// 型: Secret は wrangler types で作られる Env に入らないため、ここで足す
+// TRIAL_API_KEY: 試用（キーなしの検索）に使う専用キー。未設定なら試用は使わない
 // ==================================================
-function createServer(env: Env) {
+declare global {
+  interface Env {
+    TRIAL_API_KEY?: string;
+  }
+}
+
+// ==================================================
+// 試用（api_key なしの search_opportunities）
+// 試用の専用キー（TRIAL_API_KEY）で govbid-mvp を呼び、最大5件だけ返す。
+// 回数制限: 接続元ごとに1分10回（TRIAL_LIMITER）、試用全体で1分20回（TRIAL_GLOBAL_LIMITER）。
+// 試用全体の上限は、D1 の書き込みの無料枠を守り、毎日の SAM.gov 取得を止めないため。
+// ==================================================
+const TRIAL_MAX_RESULTS = 5;
+const TRIAL_NOTE =
+  "Showing up to 5 results without an API key. " +
+  "Call register_agent (email is optional) to get your own key and up to 100 results per request.";
+const TRIAL_HOW_TO_GET_KEY =
+  "Call register_agent (email is optional) to get your own API key and up to 100 results per request — " +
+  "no human interaction required.";
+
+// 試用の案内（register_agent）付きのエラーを返す
+function trialError(error: string, message: string) {
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify({ error, message, how_to_get_key: TRIAL_HOW_TO_GET_KEY }),
+      },
+    ],
+    isError: true,
+  };
+}
+
+// 回数制限を確かめる。limit() が失敗したときは、ログを出して通す（検索は止めない）
+async function trialAllowed(limiter: RateLimit, key: string, scope: string): Promise<boolean> {
+  try {
+    const { success } = await limiter.limit({ key });
+    return success;
+  } catch (err) {
+    console.warn(JSON.stringify({ event: "trial_limit_error", scope, error: String(err) }));
+    return true;
+  }
+}
+
+async function searchAsTrial(
+  env: Env,
+  trialKey: string,
+  ip: string | undefined,
+  limit: number,
+  days: number,
+  department: string | undefined
+) {
+  // 接続元ごとの上限（IP は回数制限のキーにだけ使い、ログには書かない）
+  if (!(await trialAllowed(env.TRIAL_LIMITER, `trial:${ip ?? "unknown"}`, "per_client"))) {
+    return trialError(
+      "Trial rate limit exceeded",
+      "You have reached the trial limit for searches without an API key. Please retry after 1 minute."
+    );
+  }
+
+  // 試用全体の上限
+  if (!(await trialAllowed(env.TRIAL_GLOBAL_LIMITER, "trial:all", "global"))) {
+    return trialError(
+      "Trial rate limit exceeded",
+      "The keyless trial is busy right now. Please retry after 1 minute."
+    );
+  }
+
+  // 件数は最大5件にする。days と department は指定どおり
+  const params = new URLSearchParams({
+    limit: String(Math.min(limit, TRIAL_MAX_RESULTS)),
+    days: String(days),
+  });
+  if (department) {
+    params.set("department", department);
+  }
+
+  const url = `${GOVBID_API_BASE}?${params.toString()}`;
+
+  try {
+    const response = await env.MVP_SERVICE.fetch(url, {
+      headers: {
+        "X-API-Key": trialKey,
+        "Accept": "application/json",
+      },
+    });
+
+    // 結果のみ記録（キー・IP は記録しない）
+    console.log(
+      JSON.stringify({ event: "trial_search_result", status: response.status })
+    );
+
+    // 試用のキーの上限（govbid-mvp の1分60回）
+    if (response.status === 429) {
+      return trialError(
+        "Trial rate limit exceeded",
+        "The keyless trial is busy right now. Please retry after 1 minute."
+      );
+    }
+
+    // 試用のキーが使えない（設定の誤りや停止）。相手のキーの誤りではないので、そう伝えない
+    if (response.status === 401) {
+      return trialError("Trial unavailable", "The keyless trial is temporarily unavailable.");
+    }
+
+    if (!response.ok) {
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify({
+              error: "API error",
+              status: response.status,
+              message: "Failed to fetch opportunities from GovBid API.",
+            }),
+          },
+        ],
+        isError: true,
+      };
+    }
+
+    const data = await response.json() as Record<string, unknown>;
+
+    // 今の検索結果に、試用であることと案内を足して返す
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({ trial: true, trial_note: TRIAL_NOTE, ...data }, null, 2),
+        },
+      ],
+    };
+  } catch (err) {
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({
+            error: "Network error",
+            message: String(err),
+          }),
+        },
+      ],
+      isError: true,
+    };
+  }
+}
+
+// ==================================================
+// MCPサーバーの定義
+// ip: 接続元の IP。試用の回数制限のキーにだけ使い、ログには書かない
+// ==================================================
+function createServer(env: Env, ip?: string) {
   const server = new McpServer({
     name: "GovBid Global API",
-    version: "1.1.0",
+    version: "1.2.0",
   });
 
   // --------------------------------------------------
@@ -40,8 +193,9 @@ function createServer(env: Env) {
     {
       description:
         "Register this agent with the GovBid Global API and receive an API key. " +
-        "Call this once if you don't already have an api_key, before calling search_opportunities. " +
-        "No human interaction (e.g. CAPTCHA) is required — this endpoint is designed for autonomous " +
+        "Call this once if you don't already have an api_key. Without a key, search_opportunities " +
+        "returns up to 5 results as a trial; with your own key you can get up to 100 results per request. " +
+        "No human interaction (e.g. CAPTCHA) and no email are required — this endpoint is designed for autonomous " +
         "AI agent self-registration. The returned api_key is shown only once, so store it for reuse.",
       inputSchema: z.object({
         agent_name: z
@@ -50,25 +204,29 @@ function createServer(env: Env) {
           .describe("A name identifying this agent or application (e.g. 'research-assistant-v2')"),
         email: z
           .string()
+          .optional()
           .describe(
-            "A contact email associated with this registration. " +
-            "One active key is allowed per email."
+            "Optional. A contact email, only if you want to leave one. " +
+            "If provided, one active key is allowed per email."
           ),
       }),
     },
     async ({ agent_name, email }) => {
+      // email は任意。あるときだけ govbid-keys に送る
+      const withEmail = typeof email === "string" && email.trim() !== "";
+
       try {
         const response = await env.KEYS_SERVICE.fetch(`${GOVBID_KEYS_BASE}/agent-signup`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ agent_name, email }),
+          body: JSON.stringify(withEmail ? { agent_name, email } : { agent_name }),
         });
 
         const data = await response.json() as Record<string, unknown>;
 
         // 結果のみ記録（email・api_key は記録しない）
         console.log(
-          JSON.stringify({ event: "register_agent_result", status: response.status })
+          JSON.stringify({ event: "register_agent_result", status: response.status, with_email: withEmail })
         );
 
         if (!response.ok) {
@@ -106,7 +264,8 @@ function createServer(env: Env) {
         "Search U.S. federal government contract opportunities from SAM.gov. " +
         "Returns recent procurement notices with title, department, deadline, and source URL. " +
         "Data is updated daily. License: Public Domain (SAM.gov). " +
-        "Requires an api_key — call register_agent first if you don't have one.",
+        "api_key is optional: without it, this returns up to 5 results as a trial (limited requests per minute). " +
+        "Call register_agent (email is optional) to get your own key and up to 100 results per request.",
       inputSchema: z.object({
         limit: z
           .number()
@@ -130,15 +289,22 @@ function createServer(env: Env) {
           ),
         api_key: z
           .string()
+          .optional()
           .describe(
-            "GovBid API key (X-API-Key). Required for authentication. " +
-            "If you don't have one, call register_agent first."
+            "Optional GovBid API key (X-API-Key). Without it, up to 5 results are returned as a trial. " +
+            "Call register_agent (email is optional) to get your own key."
           ),
       }),
     },
     async ({ limit, days, department, api_key }) => {
-      // api_keyが空・未指定の場合は、外部APIを呼ぶ前にエラーを返す
+      // api_keyが空・未指定の場合
       if (!api_key || api_key.trim() === "") {
+        // 試用の専用キーが設定されていれば、最大5件の試用として検索する
+        if (env.TRIAL_API_KEY) {
+          return searchAsTrial(env, env.TRIAL_API_KEY, ip, limit, days, department);
+        }
+
+        // 試用が使えないときは、外部APIを呼ぶ前にエラーを返す
         return {
           content: [
             {
@@ -323,7 +489,7 @@ function createServer(env: Env) {
             text: JSON.stringify({
               service: {
                 name: "GovBid Global API",
-                version: "1.1.0",
+                version: "1.2.0",
                 description:
                   "An API providing U.S. federal government contract opportunities " +
                   "sourced from SAM.gov (System for Award Management).",
@@ -343,8 +509,10 @@ function createServer(env: Env) {
                 type: "API Key",
                 header: "X-API-Key",
                 note:
-                  "Required for search_opportunities tool. " +
-                  "Call register_agent to obtain a key autonomously — no human interaction required.",
+                  "Optional for search_opportunities. Without an API key, search_opportunities returns " +
+                  "up to 5 results per request as a trial (limited requests per minute). " +
+                  "Call register_agent to obtain your own key autonomously — no human interaction or email required — " +
+                  "for up to 100 results per request.",
               },
               example_queries: [
                 "Find the 5 most recent Department of Defense contract opportunities.",
@@ -358,13 +526,15 @@ function createServer(env: Env) {
               available_tools: [
                 {
                   name: "register_agent",
-                  description: "Self-register and receive an API key (no CAPTCHA, fully autonomous)",
+                  description: "Self-register and receive an API key (no CAPTCHA, email optional, fully autonomous)",
                   requires_auth: false,
                 },
                 {
                   name: "search_opportunities",
-                  description: "Search U.S. federal contract opportunities",
-                  requires_auth: true,
+                  description:
+                    "Search U.S. federal contract opportunities " +
+                    "(without api_key: trial, up to 5 results per request)",
+                  requires_auth: false,
                 },
                 {
                   name: "get_opportunity_detail",
@@ -436,12 +606,14 @@ async function logMcpRequest(request: Request): Promise<void> {
 
 // ==================================================
 // MCPハンドラーのエクスポート
-// env を createServer に渡すため、リクエストごとにクロージャで包む
+// env と接続元の IP を createServer に渡すため、リクエストごとにクロージャで包む
 // ==================================================
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     // 本体が読む前にコピーを取り、ログ処理は応答と並行して実行する
     ctx.waitUntil(logMcpRequest(request.clone()));
-    return createMcpHandler(() => createServer(env))(request, env, ctx);
+    // 接続元の IP（試用の回数制限のキーにだけ使い、ログには書かない）
+    const ip = request.headers.get("CF-Connecting-IP") ?? undefined;
+    return createMcpHandler(() => createServer(env, ip))(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

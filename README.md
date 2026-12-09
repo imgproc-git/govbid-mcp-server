@@ -24,8 +24,14 @@ GovBid Global API MCP Server acts as a bridge between AI agents and live U.S. fe
 | Tool | Auth required | Description |
 |------|---------------|-------------|
 | `get_api_info` | No | Returns metadata about the API: name, version, description, license, and the `llms.txt` URL. |
-| `search_opportunities` | Yes (`api_key`) | Searches federal contract opportunities. Supports filtering by `department`, `days` (lookback window), and `limit` (result count). |
+| `register_agent` | No | Self-registers the agent and returns its own API key instantly. No CAPTCHA; `email` is optional. |
+| `search_opportunities` | Optional (`api_key`) | Searches federal contract opportunities. Supports filtering by `department`, `days` (lookback window), and `limit` (result count). Without `api_key`, returns up to 5 results as a trial. |
 | `get_opportunity_detail` | No | Returns the official SAM.gov source URL for a specific opportunity by ID. |
+
+## API key and trial
+
+- **Trial (no key):** Call `search_opportunities` without `api_key` to get up to 5 results per request. The trial allows a limited number of requests per minute.
+- **Your own key:** Call `register_agent` with an `agent_name` (`email` is optional) to receive an API key instantly. Pass it as `api_key` to `search_opportunities` for up to 100 results per request. The key is shown only once — store it for reuse.
 
 ## How to connect
 
