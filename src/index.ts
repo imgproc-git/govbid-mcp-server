@@ -34,14 +34,15 @@ declare global {
 
 // ==================================================
 // 試用（api_key なしの search_opportunities）
-// 試用の専用キー（TRIAL_API_KEY）で govbid-mvp を呼び、最大5件だけ返す。
+// 試用の専用キー（TRIAL_API_KEY）で govbid-mvp を呼び、最大5件・最大30日分だけ返す。
 // 回数制限: 接続元ごとに1分10回（TRIAL_LIMITER）、試用全体で1分20回（TRIAL_GLOBAL_LIMITER）。
-// 試用全体の上限は、D1 の書き込みの無料枠を守り、毎日の SAM.gov 取得を止めないため。
+// 試用全体の上限と期間の上限は、D1 の無料枠（書く行数・読む行数）を守り、毎日の SAM.gov 取得を止めないため。
 // ==================================================
 const TRIAL_MAX_RESULTS = 5;
+const TRIAL_MAX_DAYS = 30;
 const TRIAL_NOTE =
-  "Showing up to 5 results without an API key. " +
-  "Call register_agent (email is optional) to get your own key and up to 100 results per request.";
+  "Showing up to 5 results from up to the last 30 days without an API key. " +
+  "Call register_agent (email is optional) to get your own key, up to 100 results per request and longer search periods.";
 const TRIAL_HOW_TO_GET_KEY =
   "Call register_agent (email is optional) to get your own API key and up to 100 results per request — " +
   "no human interaction required.";
@@ -53,6 +54,26 @@ function trialError(error: string, message: string) {
       {
         type: "text" as const,
         text: JSON.stringify({ error, message, how_to_get_key: TRIAL_HOW_TO_GET_KEY }),
+      },
+    ],
+    isError: true,
+  };
+}
+
+// govbid-mvp の 503（department を指定した検索の、その日の上限）を、エージェントに分かる形で返す
+function departmentLimitError(response: Response) {
+  const retryAfter = Number(response.headers.get("Retry-After"));
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify({
+          error: "Department search limit reached",
+          message:
+            "Searches with the department filter have reached today's limit. " +
+            "Please search without department, or try again after 00:00 UTC.",
+          ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retry_after_seconds: retryAfter } : {}),
+        }),
       },
     ],
     isError: true,
@@ -112,10 +133,11 @@ async function searchAsTrial(
     );
   }
 
-  // 件数は最大5件にする。days と department は指定どおり
+  // 件数は最大5件、期間は最大30日にする。department は指定どおり
+  const appliedDays = Math.min(days, TRIAL_MAX_DAYS);
   const params = new URLSearchParams({
     limit: String(Math.min(limit, TRIAL_MAX_RESULTS)),
-    days: String(days),
+    days: String(appliedDays),
   });
   if (department) {
     params.set("department", department);
@@ -141,6 +163,7 @@ async function searchAsTrial(
         user_agent: client.userAgent,
         requested_limit: limit,
         days,
+        applied_days: appliedDays,
         department: department?.slice(0, 50) ?? "",
       })
     );
@@ -156,6 +179,11 @@ async function searchAsTrial(
     // 試用のキーが使えない（設定の誤りや停止）。相手のキーの誤りではないので、そう伝えない
     if (response.status === 401) {
       return trialError("Trial unavailable", "The keyless trial is temporarily unavailable.");
+    }
+
+    // department を指定した検索の、その日の上限（govbid-mvp の 503）
+    if (response.status === 503 && department) {
+      return departmentLimitError(response);
     }
 
     if (!response.ok) {
@@ -208,7 +236,7 @@ async function searchAsTrial(
 function createServer(env: Env, client: ClientInfo) {
   const server = new McpServer({
     name: "GovBid Global API",
-    version: "1.2.1",
+    version: "1.2.2",
   });
 
   // --------------------------------------------------
@@ -417,6 +445,11 @@ function createServer(env: Env, client: ClientInfo) {
           };
         }
 
+        // department を指定した検索の、その日の上限（govbid-mvp の 503）
+        if (response.status === 503 && department) {
+          return departmentLimitError(response);
+        }
+
         if (!response.ok) {
           return {
             content: [
@@ -523,7 +556,7 @@ function createServer(env: Env, client: ClientInfo) {
             text: JSON.stringify({
               service: {
                 name: "GovBid Global API",
-                version: "1.2.1",
+                version: "1.2.2",
                 description:
                   "An API providing U.S. federal government contract opportunities " +
                   "sourced from SAM.gov (System for Award Management).",
