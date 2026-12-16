@@ -70,16 +70,33 @@ async function trialAllowed(limiter: RateLimit, key: string, scope: string): Pro
   }
 }
 
+// 接続元の情報（リクエストごとに fetch で作り、createServer に渡す）
+// ip は試用の回数制限のキーにだけ使い、ログには書かない
+interface ClientInfo {
+  ip?: string;
+  country?: string;
+  asnOrg?: string;
+  userAgent?: string;
+}
+
+// 回数制限で断ったことを記録する（IP は書かない）
+function logTrialLimited(scope: "per_client" | "global", client: ClientInfo) {
+  console.log(
+    JSON.stringify({ event: "trial_limited", scope, country: client.country, asn_org: client.asnOrg })
+  );
+}
+
 async function searchAsTrial(
   env: Env,
   trialKey: string,
-  ip: string | undefined,
+  client: ClientInfo,
   limit: number,
   days: number,
   department: string | undefined
 ) {
   // 接続元ごとの上限（IP は回数制限のキーにだけ使い、ログには書かない）
-  if (!(await trialAllowed(env.TRIAL_LIMITER, `trial:${ip ?? "unknown"}`, "per_client"))) {
+  if (!(await trialAllowed(env.TRIAL_LIMITER, `trial:${client.ip ?? "unknown"}`, "per_client"))) {
+    logTrialLimited("per_client", client);
     return trialError(
       "Trial rate limit exceeded",
       "You have reached the trial limit for searches without an API key. Please retry after 1 minute."
@@ -88,6 +105,7 @@ async function searchAsTrial(
 
   // 試用全体の上限
   if (!(await trialAllowed(env.TRIAL_GLOBAL_LIMITER, "trial:all", "global"))) {
+    logTrialLimited("global", client);
     return trialError(
       "Trial rate limit exceeded",
       "The keyless trial is busy right now. Please retry after 1 minute."
@@ -113,9 +131,18 @@ async function searchAsTrial(
       },
     });
 
-    // 結果のみ記録（キー・IP は記録しない）
+    // 結果と、誰がどんな条件で試用したかを記録する（キー・IP は記録しない）
     console.log(
-      JSON.stringify({ event: "trial_search_result", status: response.status })
+      JSON.stringify({
+        event: "trial_search_result",
+        status: response.status,
+        country: client.country,
+        asn_org: client.asnOrg,
+        user_agent: client.userAgent,
+        requested_limit: limit,
+        days,
+        department: department?.slice(0, 50) ?? "",
+      })
     );
 
     // 試用のキーの上限（govbid-mvp の1分60回）
@@ -176,12 +203,12 @@ async function searchAsTrial(
 
 // ==================================================
 // MCPサーバーの定義
-// ip: 接続元の IP。試用の回数制限のキーにだけ使い、ログには書かない
+// client: 接続元の情報。ip は試用の回数制限のキーにだけ使い、ログには書かない
 // ==================================================
-function createServer(env: Env, ip?: string) {
+function createServer(env: Env, client: ClientInfo) {
   const server = new McpServer({
     name: "GovBid Global API",
-    version: "1.2.0",
+    version: "1.2.1",
   });
 
   // --------------------------------------------------
@@ -224,9 +251,16 @@ function createServer(env: Env, ip?: string) {
 
         const data = await response.json() as Record<string, unknown>;
 
-        // 結果のみ記録（email・api_key は記録しない）
+        // 結果と接続元を記録する（agent_name・email・api_key・IP は記録しない）
         console.log(
-          JSON.stringify({ event: "register_agent_result", status: response.status, with_email: withEmail })
+          JSON.stringify({
+            event: "register_agent_result",
+            status: response.status,
+            with_email: withEmail,
+            country: client.country,
+            asn_org: client.asnOrg,
+            user_agent: client.userAgent,
+          })
         );
 
         if (!response.ok) {
@@ -301,7 +335,7 @@ function createServer(env: Env, ip?: string) {
       if (!api_key || api_key.trim() === "") {
         // 試用の専用キーが設定されていれば、最大5件の試用として検索する
         if (env.TRIAL_API_KEY) {
-          return searchAsTrial(env, env.TRIAL_API_KEY, ip, limit, days, department);
+          return searchAsTrial(env, env.TRIAL_API_KEY, client, limit, days, department);
         }
 
         // 試用が使えないときは、外部APIを呼ぶ前にエラーを返す
@@ -489,7 +523,7 @@ function createServer(env: Env, ip?: string) {
             text: JSON.stringify({
               service: {
                 name: "GovBid Global API",
-                version: "1.2.0",
+                version: "1.2.1",
                 description:
                   "An API providing U.S. federal government contract opportunities " +
                   "sourced from SAM.gov (System for Award Management).",
@@ -503,7 +537,8 @@ function createServer(env: Env, ip?: string) {
                 url: "https://sam.gov",
                 license: "PUBLIC_DOMAIN",
                 license_url: "https://www.usa.gov/government-works",
-                update_frequency: "Daily (UTC 00:00)",
+                update_frequency:
+                  "Daily (around UTC 00:17; may be delayed). Up to 1,000 newly posted opportunities per day.",
               },
               authentication: {
                 type: "API Key",
@@ -606,14 +641,20 @@ async function logMcpRequest(request: Request): Promise<void> {
 
 // ==================================================
 // MCPハンドラーのエクスポート
-// env と接続元の IP を createServer に渡すため、リクエストごとにクロージャで包む
+// env と接続元の情報を createServer に渡すため、リクエストごとにクロージャで包む
 // ==================================================
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     // 本体が読む前にコピーを取り、ログ処理は応答と並行して実行する
     ctx.waitUntil(logMcpRequest(request.clone()));
-    // 接続元の IP（試用の回数制限のキーにだけ使い、ログには書かない）
-    const ip = request.headers.get("CF-Connecting-IP") ?? undefined;
-    return createMcpHandler(() => createServer(env, ip))(request, env, ctx);
+    // 接続元の情報（ip は試用の回数制限のキーにだけ使い、ログには書かない）
+    const cf = (request as unknown as { cf?: Record<string, unknown> }).cf;
+    const client: ClientInfo = {
+      ip: request.headers.get("CF-Connecting-IP") ?? undefined,
+      country: typeof cf?.country === "string" ? cf.country : undefined,
+      asnOrg: typeof cf?.asOrganization === "string" ? cf.asOrganization : undefined,
+      userAgent: request.headers.get("user-agent")?.slice(0, 80),
+    };
+    return createMcpHandler(() => createServer(env, client))(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
