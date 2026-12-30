@@ -288,7 +288,7 @@ async function getDetail(env: Env, client: ClientInfo, noticeId: string, apiKey:
 function createServer(env: Env, client: ClientInfo) {
   const server = new McpServer({
     name: "GovBid Global API",
-    version: "1.3.0",
+    version: "1.3.1",
   });
 
   // --------------------------------------------------
@@ -533,13 +533,13 @@ function createServer(env: Env, client: ClientInfo) {
             text: JSON.stringify({
               service: {
                 name: "GovBid Global API",
-                version: "1.3.0",
+                version: "1.3.1",
                 description:
                   "An API for searching open U.S. federal government contract opportunities " +
                   "sourced from SAM.gov (System for Award Management).",
                 base_url: GOVBID_API_BASE,
                 llms_txt: `${GOVBID_API_BASE}/llms.txt`,
-                documentation: "https://github.com/imgproc-git/govbid-mvp",
+                documentation: `${GOVBID_API_BASE}/llms.txt`,
               },
               data_source: {
                 name: "SAM.gov (System for Award Management)",
@@ -669,6 +669,8 @@ export default {
       asnOrg: typeof cf?.asOrganization === "string" ? cf.asOrganization : undefined,
       userAgent: request.headers.get("user-agent")?.slice(0, 80),
     };
-    return createMcpHandler(() => createServer(env, client))(request, env, ctx);
+    // 別のサイトのブラウザーからの接続も受け付ける（Origin で断らない）。
+    // 誰でも使える公開のサーバーで、Cookie やログインの情報を使わないため。Host の確認は既定のまま
+    return createMcpHandler(() => createServer(env, client), { allowedOriginHostnames: "*" })(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

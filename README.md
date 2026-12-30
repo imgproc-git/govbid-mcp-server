@@ -2,7 +2,7 @@
 
 A remote [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server that gives AI agents direct, structured access to **U.S. federal contract opportunities** sourced from [SAM.gov](https://sam.gov) (System for Award Management), the official U.S. government procurement portal.
 
-This server exposes the [GovBid Global API](https://github.com/imgproc-git/govbid-mvp) data through MCP tools so that any MCP-compatible AI agent (Claude, other LLM agents, etc.) can search, filter, and retrieve federal bid/opportunity data autonomously.
+This server exposes the [GovBid Global API](https://govbid-mvp.gaikotsuimageprocessing.workers.dev/llms.txt) data through MCP tools so that any MCP-compatible AI agent (Claude, other LLM agents, etc.) can search, filter, and retrieve federal bid/opportunity data autonomously.
 
 - **MCP Endpoint:** `https://govbid-mcp-server.gaikotsuimageprocessing.workers.dev/mcp`
 - **Data source:** SAM.gov contract opportunities public data file (U.S. Government, Public Domain)
@@ -87,9 +87,9 @@ Notes:
 - This project (the server code) is licensed under the **MIT License** — see [LICENSE](./LICENSE).
 - This is an independent, unofficial project and is not affiliated with or endorsed by SAM.gov or the U.S. Government.
 
-## Related project
+## Underlying API
 
-- [`govbid-mvp`](https://github.com/imgproc-git/govbid-mvp) — the underlying data API (Cloudflare Worker + D1) that this MCP server wraps.
+- [GovBid Global API documentation](https://govbid-mvp.gaikotsuimageprocessing.workers.dev/llms.txt) — endpoints, parameters and data fields of the data API that this MCP server wraps.
 
 ## About
 
