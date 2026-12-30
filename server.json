@@ -1,12 +1,13 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.imgproc-git/govbid-mcp-server",
-  "description": "U.S. federal contract opportunities from SAM.gov. Daily updates. Public Domain.",
+  "title": "GovBid Global: SAM.gov contract search",
+  "description": "Search open U.S. federal contracts on SAM.gov by keyword, NAICS or agency. No API key needed.",
   "repository": {
     "url": "https://github.com/imgproc-git/govbid-mcp-server",
     "source": "github"
   },
-  "version": "1.0.0",
+  "version": "1.3.0",
   "remotes": [
     {
       "type": "streamable-http",
